@@ -97,8 +97,8 @@ $name-l() (
         eval "
 $name-f() (echo 'Flashing..'; cp_idf_env; while [ ! -e '$port' ]; do echo 'Waiting for board..'; sleep 1; done; esptool -c '$chip' -p '$port' -b '$baud' write-flash -fm '$fm' -ff '$freq' 0x0 'build-$board/firmware.bin')
 $name-bf() (echo 'Flashing..'; cp_idf_env; while [ ! -e '$port' ]; do echo 'Waiting for board..'; sleep 1; done; esptool -c '$chip' --before no-reset --after no-reset -p '$port' -b '$baud' write-flash -fm '$fm' -ff '$freq' 0x0 'build-$board/firmware.bin')
-$name-df() (echo 'Flashing..'; cp_idf_env; while [ ! -e '$port' ]; do echo 'Waiting for board..'; sleep 1; done; esptool -c '$chip' -p '$port' -b '$baud' write-flash -fm '$fm' -ff '$freq' 0x0 'build-$board/firmware.bin')
-$name-bdf() (echo 'Flashing..'; cp_idf_env; while [ ! -e '$port' ]; do echo 'Waiting for board..'; sleep 1; done; esptool -c '$chip' --before no-reset --after no-reset -p '$port' -b '$baud' write-flash -fm '$fm' -ff '$freq' 0x0 'build-$board/firmware.bin')
+$name-df() (echo 'Flashing..'; cp_idf_env; while [ ! -e '$port' ]; do echo 'Waiting for board..'; sleep 1; done; esptool -c '$chip' -p '$port' -b '$baud' write-flash -fm '$fm' -ff '$freq' 0x0 \"\$1\")
+$name-bdf() (echo 'Flashing..'; cp_idf_env; while [ ! -e '$port' ]; do echo 'Waiting for board..'; sleep 1; done; esptool -c '$chip' --before no-reset --after no-reset -p '$port' -b '$baud' write-flash -fm '$fm' -ff '$freq' 0x0 \"\$1\")
 $name-w() (echo 'Wiping..'; cp_idf_env; while [ ! -e '$port' ]; do echo 'Waiting for board..'; sleep 1; done; esptool --after no-reset -c '$chip' -p '$port' -b '$baud' erase-flash)
 $name-bw() (echo 'Wiping..'; cp_idf_env; while [ ! -e '$port' ]; do echo 'Waiting for board..'; sleep 1; done; esptool --after no-reset -c '$chip' --before no-reset --after no-reset -p '$port' -b '$baud' erase-flash)
 $name-dump() (cp_idf_env; esptool -c '$chip' -b '$baud' -p '$port' read-flash 0x0 \"\$(esptool --after no-reset -b '$baud' -p '$port' flash-id | grep 'flash size:' | awk '{printf \"0x%x\", \$NF*1024*1024}')\" backup.bin)
@@ -161,18 +161,21 @@ flash-info() {
     esptool -p "$port" flash-id
     local tmp bytes
     tmp=$(mktemp)
-    if ! esptool -p "$port" read-flash 0x0 0x4 "$tmp" >/dev/null 2>&1; then
+    if ! esptool -p "$port" read-flash 0x0 0x8 "$tmp" >/dev/null 2>&1; then
         rm -f "$tmp"
         echo "flash-info: could not read image header" >&2
         return 1
     fi
-    bytes=$(od -An -tx1 -N4 "$tmp" | tr -d ' \n')
+    bytes=$(od -An -tx1 -N8 "$tmp" | tr -d ' \n')
     rm -f "$tmp"
-    local fs=${bytes:4:1} fm=${bytes:5:1} ff=${bytes:6:1}
+    # esp_image_header_t: byte2 = flash mode, byte3 = size (high nibble) | freq (low nibble)
+    local fm=$((16#${bytes:4:2})) szf=${bytes:6:2}
+    local fs=$((16#$szf >> 4)) ff=$((16#$szf & 0xF))
     local fss fms ffs
     case "$fs" in 0) fss=1MB;; 1) fss=2MB;; 2) fss=4MB;; 3) fss=8MB;; 4) fss=16MB;; 5) fss=32MB;; *) fss="reserved(0x$fs)";; esac
     case "$fm" in 0) fms=qio;; 1) fms=qout;; 2) fms=dio;; 3) fms=dout;; *) fms="reserved(0x$fm)";; esac
-    case "$ff" in 0) ffs=40m;; 1) ffs=80m;; 2) ffs=160m;; f|F) ffs=120m;; *) ffs="reserved(0x$ff)";; esac
+    # ESP-IDF header freq nibble (esp32/s2/s3): 40m=0x0, 26m=0x1, 20m=0x2, 80m=0xf
+    case "$ff" in 0) ffs=40m;; 1) ffs=26m;; 2) ffs=20m;; 15) ffs=80m;; *) ffs="reserved(0x$ff)";; esac
     echo "Bootloader header: mode=$fms freq=$ffs size=$fss"
     return 0
 }
