@@ -22,7 +22,7 @@ alias gfa='git fetch --all && git fetch --all'
 alias gpa='git pushall'                      # Push to all remotes
 alias gpf='git push --force'
 
-alias gaa='git add .'                        # Add all files
+alias gaa='git -C "$(git rev-parse --show-toplevel)" add -A' # Add all unstaged changes from repo root
 alias gau='git add --update'                 # Add only tracked files
 
 alias gmf='git commit --fixup'               # Create fixup commit
