@@ -246,6 +246,18 @@ llama() {
     )
 }
 
+sdserver() {
+    clear
+    sudo nice -n -15 /home/bill88t/git/stable-diffusion.cpp/build/bin/sd-server \
+        --diffusion-model ~/Local/Qwen-Image-2.1-Turbo-AD-Q4_K.gguf \
+        --llm ~/Local/Qwen-Image-2.1-Turbo-Uncensored-AD-Q4_K.gguf \
+        --vae ~/Local/qwen_image_2.1_vae_bf16.safetensors \
+        --listen-ip 127.0.0.1 --listen-port 5502 \
+        -t 8 --offload-to-cpu -v --flash-attn off,diffusion=on \
+        --steps 8 --cfg-scale 1.0 --sampling-method euler \
+        --sigmas 1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0
+}
+
 dex() {
     echo "Stopping firewalld"
     sudo systemctl stop firewalld
