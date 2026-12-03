@@ -279,6 +279,15 @@ overview {
     zoom 0.75
 }
 
+switch-events {
+    lid-close {
+        spawn "niri" "msg" "action" "power-off-monitors"
+    }
+    lid-open {
+        spawn "niri" "msg" "action" "power-on-monitors"
+    }
+}
+
 binds {
     Mod+T { spawn "alacritty"; }
     Mod+E { spawn "nautilus" "-w"; }
