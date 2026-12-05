@@ -105,7 +105,7 @@ upkg() {
 
     local pkg="$1"
     local built_dir="$HOME/Built"
-    local repo_root="/mnt/data/Repo/repo"
+    local repo_root=""
     local candidate metadata candidate_name candidate_arch staged_name staged_arch
     local newpkg="" arch="" repo_dir dbbase dbarchive fname
     local lock_fd lock_dir listing db_sig_candidate
@@ -116,6 +116,16 @@ upkg() {
     if [[ "$pkg" == */* || "$pkg" == *$'\n'* ]]; then
         printf 'Package name must be an exact name, not a path: %q\n' "$pkg" >&2
         return 2
+    fi
+    for candidate in "$HOME/Repo" "/mnt/data/Repo" "/mnt/Array/Repo"; do
+        if [[ -d "$candidate/repo" ]]; then
+            repo_root="$candidate/repo"
+            break
+        fi
+    done
+    if [[ -z "$repo_root" ]]; then
+        printf 'Could not find repository at ~/Repo, /mnt/data/Repo, or /mnt/Array/Repo.\n' >&2
+        return 1
     fi
     if [[ ! -d "$built_dir" ]]; then
         printf 'Build output directory does not exist: %s\n' "$built_dir" >&2
