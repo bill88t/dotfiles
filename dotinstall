@@ -408,14 +408,14 @@ def install_gpgconf(force=False):
 def interactive_mode(force=False):
     list_groups()
     try:
-        selection = input("\nWhich to install? (comma-separated or blank for all): ").strip()
+        selection = input("\nWhich to install? (separate with commas or spaces; blank for all): ").strip()
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")
         return
     if not selection:
         selected = list(INSTALLERS.keys())
     else:
-        selected = [s.strip() for s in selection.split(",") if s.strip() in INSTALLERS]
+        selected = [s for s in re.split(r"[,\s]+", selection) if s in INSTALLERS]
 
     for group in selected:
         INSTALLERS[group](force=force)
