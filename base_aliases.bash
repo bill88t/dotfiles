@@ -75,6 +75,7 @@ getal() {
 
 alias n="clear && beryl-news -f && echo -ne '\033[1F\033[0K'"
 
+alias slistf="sudo systemctl list-units --failed"
 alias sstart="sudo systemctl start"
 alias skill="sudo systemctl kill"
 alias sstop="sudo systemctl stop"
@@ -87,6 +88,7 @@ alias sdisablen="sudo systemctl disable --now"
 alias sdreload="sudo systemctl daemon-reload"
 alias usdreload="systemctl --user daemon-reload"
 
+alias uslistf="systemctl --user list-units --failed"
 alias usstart="systemctl --user start"
 alias uskill="systemctl --user kill"
 alias usstop="systemctl --user stop"
