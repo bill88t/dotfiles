@@ -146,11 +146,6 @@ window-rule {
 }
 
 window-rule {
-    match app-id="virt-manager"
-    open-fullscreen true
-}
-
-window-rule {
     match app-id="com.github.xournalpp.xournalpp"
     default-column-width { proportion 1.0; }
 }
