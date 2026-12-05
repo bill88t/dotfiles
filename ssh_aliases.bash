@@ -250,125 +250,121 @@ ncifsattach() {
 }
 
 sshfsattach() {
-  grep -q '^user_allow_other' /etc/fuse.conf || echo 'user_allow_other' | sudo tee -a /etc/fuse.conf >/dev/null
-  local name=""
-  local port=""
-  local remote_source=""
-  while [[ $# -gt 0 ]]; do
-    case $1 in
-      -n|--name)
-        name="$2"
-        shift 2
-        ;;
-      -p|--port)
-        port="$2"
-        shift 2
-        ;;
-      -*)
-        echo "Unknown option: $1" >&2
-        return 1
-        ;;
-      *)
-        remote_source="$1"
-        shift
-        ;;
-    esac
-  done
-
-  if [[ -z "$remote_source" ]]; then
-    echo "Usage: sshfsattach [-n name] [-p port] user@host:/remote/path"
-    return 1
-  fi
-
-  local uid gid
-  uid=$(id -u)
-  gid=$(id -g)
-
-  local mountpoint
-  if [[ -z "$name" ]]; then
-    mountpoint=$(mktemp -d /tmp/sshfs.XXXXXX)
-  else
-    mountpoint="/tmp/$name"
-    mkdir -p "$mountpoint"
-  fi
-
-  echo "Mounting $remote_source to $mountpoint..."
-
-  local sshfs_opts="-o reconnect,uid=$uid,gid=$gid,cache=yes,compression=yes,reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,allow_root"
-  if [[ -n "$port" ]]; then
-    sshfs_opts+=",port=$port"
-  fi
-
-  if sshfs "$remote_source" "$mountpoint" $sshfs_opts; then
-    echo "Mounted at $mountpoint"
-    echo "Press Enter to unmount..."
-    read -r _
-    fusermount_until_success "$mountpoint" || echo "Failed to unmount sshfs!"
-  else
-    echo "Failed to mount remote source!"
-  fi
-
-  rmdir "$mountpoint" || echo "Failed to clean up mount point!"
+  __sshfs_attach sshfsattach "$@"
 }
 
-
 nsshfsattach() {
-  grep -q '^user_allow_other' /etc/fuse.conf || echo 'user_allow_other' | sudo tee -a /etc/fuse.conf >/dev/null
-  local name=""
-  local port=""
-  local remote_source=""
-  while [[ $# -gt 0 ]]; do
+  __sshfs_attach nsshfsattach "$@"
+}
+
+__sshfs_attach() (
+  local caller=$1 root="$HOME/mnt" target= name= port= remote= gid
+  local probe=0
+  local -a opts
+  shift
+
+  while (( $# )); do
     case $1 in
-      -n|--name)
-        name="$2"
+      -n|--name|-p|--port)
+        if [[ -z ${2:-} || $2 == -* ]]; then
+          printf '%s: %s requires a value\n' "$caller" "$1" >&2
+          return 2
+        fi
+        case $1 in
+          -n|--name) name=$2 ;;
+          -p|--port) port=$2 ;;
+        esac
         shift 2
-        ;;
-      -p|--port)
-        port="$2"
-        shift 2
-        ;;
-      -*)
-        echo "Unknown option: $1" >&2
-        return 1
         ;;
       *)
-        remote_source="$1"
+        if [[ $1 == -* || -n $remote ]]; then
+          printf '%s: unexpected argument: %s\n' "$caller" "$1" >&2
+          return 2
+        fi
+        remote=$1
         shift
         ;;
     esac
   done
-  if [[ -z "$remote_source" ]]; then
-    echo "Usage: sshfsmount [-n name] user@host:/remote/path"
+
+  if [[ -z $remote ]]; then
+    printf 'Usage: %s [-n name] [-p port] user@host:/remote/path\n' "$caller" >&2
+    return 2
+  fi
+  if [[ -n $name && ( ! $name =~ ^[A-Za-z0-9._-]+$ || $name == .* ) ]]; then
+    printf '%s: invalid mount name: %s\n' "$caller" "$name" >&2
+    return 2
+  fi
+  if [[ -n $port && ! $port =~ ^[0-9]{1,5}$ ]]; then
+    printf '%s: invalid port: %s\n' "$caller" "$port" >&2
+    return 2
+  fi
+  gid=$(id -g) || return 1
+  opts=(-o "reconnect,uid=$UID,gid=$gid,compression=yes,ServerAliveInterval=15,ServerAliveCountMax=3")
+  [[ -z $port ]] || opts+=(-p "$port")
+
+  if [[ -L $root ]] || ! mkdir -p -- "$root" || [[ -L $root || ! -O $root ]]; then
+    printf '%s: expected a directory you own, not a symlink: %s\n' "$caller" "$root" >&2
     return 1
   fi
-  local uid gid
-  uid=$(id -u)
-  gid=$(id -g)
-  local mountpoint
-  if [[ -z "$name" ]]; then
-    mountpoint=$(mktemp -d /tmp/sshfs.XXXXXX)
-  else
-    mountpoint="/tmp/$name"
-    mkdir -p "$mountpoint"
+  mountpoint -q -- "$root" || probe=$?
+  if (( probe != 32 )); then
+    printf '%s: refusing to use an active or unverifiable mount directory: %s\n' "$caller" "$root" >&2
+    return 1
   fi
-  echo "Mounting $remote_source to $mountpoint..."
 
-  local sshfs_opts="-o reconnect,uid=$uid,gid=$gid,cache=yes,compression=yes,reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,allow_root"
-    if [[ -n "$port" ]]; then
-      sshfs_opts+=",port=$port"
-    fi
+  trap '__sshfs_cleanup "$?"; exit "$?"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 
-  if sshfs "$remote_source" "$mountpoint" $sshfs_opts; then
-    echo "Mounted at $mountpoint"
-    sh -c "nautilus "$mountpoint" > /dev/null 2>&1" &
-    disown
-    echo "Press Enter to unmount..."
-    read -r _
-    fusermount_until_success "$mountpoint" || echo "Failed to unmount sshfs!"
+  if [[ -n $name ]]; then
+    # No -p: atomically refuse an existing path, including a mount or symlink.
+    mkdir -m 700 -- "$root/$name" || return 1
+    target="$root/$name"
   else
-    echo "Failed to mount remote source!"
+    target=$(mktemp -d -- "$root/sshfs.XXXXXX") || return 1
   fi
-  rmdir "$mountpoint" || echo "Failed to clean up mount point!"
+
+  printf 'Mounting %s at %s...\n' "$remote" "$target"
+  if ! sshfs "$remote" "$target" "${opts[@]}"; then
+    printf 'Failed to mount %s\n' "$remote" >&2
+    return 1
+  fi
+  printf 'Mounted at %s\n' "$target"
+  if [[ $caller == nsshfsattach ]]; then
+    nautilus "$target" </dev/null >/dev/null 2>&1 &
+    disown "$!"
+  fi
+  printf 'Press Enter to unmount...\n'
+  read -r _ || :
+)
+
+__sshfs_cleanup() {
+  local status=$1 probe=0
+  trap '' INT TERM HUP
+  if [[ -n $target ]]; then
+    mountpoint -q -- "$target" || probe=$?
+    case $probe in
+      0)
+        if ! fusermount_until_success "$target"; then
+          printf 'Failed to unmount SSHFS; leaving mount directory in place: %s\n' "$target" >&2
+          return 1
+        fi
+        ;;
+      32) ;; # Not mounted, including after an eject in Nautilus.
+      *)
+        printf 'Could not verify mount state; leaving mount directory in place: %s\n' "$target" >&2
+        return 1
+        ;;
+    esac
+    rmdir -- "$target" || return 1
+  fi
+  # Other sessions or user files can keep ~/mnt populated; never recurse.
+  if [[ ! -L $root && -d $root && -O $root ]]; then
+    rmdir --ignore-fail-on-non-empty -- "$root" || [[ ! -e $root ]] || return 1
+  fi
+  return "$status"
 }
 
 # SSH-Agent
