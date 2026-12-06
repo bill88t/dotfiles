@@ -477,6 +477,24 @@ kleidi_quant() {
     llama-quantize "${flags[@]}" "$in" "$out" Q4_0
 }
 
+qwen4_fast_quant() {
+    if (( $# < 2 || $# > 3 )); then
+        printf 'Usage: qwen4_fast_quant <bf16.gguf> <out.gguf> [q1_0|q2_k|q2_0]\n' >&2
+        return 2
+    fi
+
+    local expert_type=${3:-q1_0}
+    case "$expert_type" in
+        q1_0|q2_k|q2_0) ;;
+        *) printf 'Unsupported expert type: %s\n' "$expert_type" >&2; return 2 ;;
+    esac
+
+    "$HOME/git/llama.cpp/build/bin/llama-quantize" --pure \
+        --tensor-type '^per_layer_token_embd\.weight$=q2_0' \
+        --tensor-type "^blk\.[0-9]+\.ffn_(gate|up|down)_exps\.weight$=$expert_type" \
+        "$1" "$2" Q4_0
+}
+
 iq2_quant() {
     if [[ $# -lt 2 ]]; then
         echo "Usage: iq2_quant <in.gguf> <out.gguf> [extra llama-quantize flags]" >&2
