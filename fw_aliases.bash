@@ -202,6 +202,21 @@ bake() {
     )
 }
 
+bake_iso() {
+    cd /home/bill88t/git/Beryllium/iso
+
+    local dir="/home/bill88t/BUILD"
+    echo "Cleaning $dir"
+    [ -d "$dir" ] && sudo rm -rf "$dir"
+
+    mkdir "$dir"
+    sudo ./mkarchiso -v -w $dir -o /home/bill88t/Images ./"$1"
+
+    local status=$?
+    [ $status -ne 0 ] && sudo rm -rf "$dir"
+
+    return $status
+}
 
 alias hotspot-up="nmcli connection modify Hotspot 802-11-wireless-security.pairwise ccmp && nmcli connection modify Hotspot 802-11-wireless-security.group ccmp && nmcli connection up Hotspot"
 
