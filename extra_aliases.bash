@@ -452,6 +452,38 @@ hermesfix() {
     echo "Reset to ok. Relaunch hermes-desktop."
 }
 
+gguf_convert_venv() (
+    local venv=/tmp/gguf-convert-venv
+    local requirements=requirements/requirements-convert_hf_to_gguf.txt
+
+    if (( $# != 0 )); then
+        printf 'Usage: gguf_convert_venv (recreates %s)\n' "$venv" >&2
+        return 2
+    fi
+    if ! command -v uv >/dev/null 2>&1; then
+        printf 'Error: uv not found in PATH\n' >&2
+        return 1
+    fi
+    cd "$HOME/git/llama.cpp" || return
+    if [[ ! -r "$requirements" || ! -r convert_hf_to_gguf.py ]]; then
+        printf 'Error: llama.cpp converter or requirements not found in %s\n' "$PWD" >&2
+        return 1
+    fi
+    if [[ -L "$venv" || ( -e "$venv" && ! -f "$venv/pyvenv.cfg" ) ]]; then
+        printf 'Error: refusing to clear %s (not a venv directory)\n' "$venv" >&2
+        return 1
+    fi
+
+    uv venv --clear --python 3.14 --no-python-downloads "$venv" || return
+    uv pip install --python "$venv/bin/python" -r "$requirements" \
+        --extra-index-url https://download.pytorch.org/whl/cpu || return
+    # The converter pins Transformers 4.x, but Qwen4's tokenizer needs 5.x.
+    uv pip install --python "$venv/bin/python" --upgrade 'transformers==5.26.0' || return
+    "$venv/bin/python" -c 'from transformers import TokenizersBackend' || return
+    "$venv/bin/python" convert_hf_to_gguf.py --help >/dev/null || return
+    printf 'GGUF converter Python: %s/bin/python\n' "$venv"
+)
+
 kleidi_quant() {
     if [[ $# -lt 2 ]]; then
         echo "Usage: kleidi_quant <in.gguf> <out.gguf> [extra llama-quantize flags]" >&2
