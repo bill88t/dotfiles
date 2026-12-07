@@ -6,6 +6,8 @@ nollm() {
     systemctl --user stop llama.gemma
     systemctl --user stop llama.gemma.low
     systemctl --user stop llama.biggemma
+    systemctl --user stop llama.qwen
+    systemctl --user stop llama.qwen.low
 
     sudo killall -s9 llama-server 2>/dev/null || true
 }
@@ -31,6 +33,16 @@ lowgemma() {
 biggemma() {
     nollm
     systemctl --user start llama.biggemma
+}
+
+qwen() {
+    nollm
+    systemctl --user start llama.qwen
+}
+
+lowqwen() {
+    nollm
+    systemctl --user start llama.qwen.low
 }
 
 bake() {
