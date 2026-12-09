@@ -577,4 +577,54 @@ q4_0_quant() {
     llama-quantize "${flags[@]}" "$in" "$out" Q4_0
 }
 
+q4_k_s_quant() {
+    if [[ $# -lt 2 ]]; then
+        echo "Usage: q4_k_s_quant <in.gguf> <out.gguf> [extra llama-quantize flags]" >&2
+        return 2
+    fi
+    local in="$1" out="$2"
+    shift 2
+
+    local -a flags=()
+    local allow=true
+    for arg in "$@"; do
+        [[ "$arg" == "--no-requant" ]] && { allow=false; continue; }
+        flags+=("$arg")
+    done
+
+    $allow && flags=(--allow-requantize "${flags[@]}")
+
+    if ! command -v llama-quantize >/dev/null 2>&1; then
+        echo "Error: llama-quantize not found in PATH" >&2
+        return 1
+    fi
+
+    llama-quantize "${flags[@]}" "$in" "$out" Q4_K_S
+}
+
+q3_k_m_quant() {
+    if [[ $# -lt 2 ]]; then
+        echo "Usage: q3_k_m_quant <in.gguf> <out.gguf> [extra llama-quantize flags]" >&2
+        return 2
+    fi
+    local in="$1" out="$2"
+    shift 2
+
+    local -a flags=()
+    local allow=true
+    for arg in "$@"; do
+        [[ "$arg" == "--no-requant" ]] && { allow=false; continue; }
+        flags+=("$arg")
+    done
+
+    $allow && flags=(--allow-requantize "${flags[@]}")
+
+    if ! command -v llama-quantize >/dev/null 2>&1; then
+        echo "Error: llama-quantize not found in PATH" >&2
+        return 1
+    fi
+
+    llama-quantize "${flags[@]}" "$in" "$out" Q3_K_M
+}
+
 alias helium-debug="helium-browser --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-debug"
