@@ -24,6 +24,5 @@ output "DP-1" {
 
 
 debug {
-    render-drm-device "/dev/dri/renderD130"
+    render-drm-device "/dev/dri/renderD129"
 }
-
