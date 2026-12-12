@@ -1,7 +1,5 @@
 #!/usr/bin/env sh
 
-killall fuzzel 2>/dev/null && exit 0
-
 reopen_menu() {
     exec "$0" "$@"
 }
@@ -9,7 +7,19 @@ reopen_menu() {
 option="${1:-Power}"
 choices="Power\nApplications\nFiles\nTerminal\nBrowser\nRotate\nKeyboard\nMinimize Bar\nBrightness Up\nBrightness Down\nWorkspace Up\nWorkspace Down\nToggle Stack\nScreenshot\nDismiss notifications"
 
-selected=$(printf "%b" "$choices" | fuzzel -d -b 00000000 -t ffffffff -B 4 -C 7fc8ffff -f "Inter:size=14" --line-height=24 --log-no-syslog -a top-left --hide-prompt --minimal-lines --selection-radius=6 --width 18 --select="$option")
+if command -v nirikat-launcher >/dev/null 2>&1; then
+    selected=$(printf "%b\n" "$choices" | nirikat-launcher --dmenu --toggle --compact --prompt 'Quick actions' --select="$option")
+    status=$?
+    [ "$status" -eq 1 ] && exit 0
+else
+    status=2
+fi
+if [ "$status" -eq 2 ]; then
+    killall fuzzel 2>/dev/null && exit 0
+    selected=$(printf "%b" "$choices" | fuzzel -d -b 00000000 -t ffffffff -B 4 -C 7fc8ffff -f "Inter:size=14" --line-height=24 --log-no-syslog -a top-left --hide-prompt --minimal-lines --selection-radius=6 --width 18 --select="$option")
+elif [ "$status" -ne 0 ]; then
+    exit "$status"
+fi
 
 confirm_and_run() {
     action="$1"
@@ -73,6 +83,11 @@ case "$selected" in
         niri msg action screenshot-screen
         ;;
     *Dismiss\ notifications)
+        if command -v nirikat-launcher >/dev/null 2>&1; then
+            nirikat-launcher --dismiss-notifications
+            status=$?
+            [ "$status" -eq 2 ] || exit "$status"
+        fi
         makoctl dismiss && makoctl reload
         ;;
 esac

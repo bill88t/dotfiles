@@ -1,5 +1,12 @@
 #!/usr/bin/env sh
 
+if command -v nirikat-launcher >/dev/null 2>&1; then
+    nirikat-launcher --power-menu
+    status=$?
+    # Older NiriKat builds don't recognize --power-menu.
+    [ "$status" -eq 2 ] || exit "$status"
+fi
+
 killall fuzzel 2>/dev/null && exit 0
 
 choices="Monitor Off\nSuspend\nLogout\nReboot\nPoweroff\nSetup"
