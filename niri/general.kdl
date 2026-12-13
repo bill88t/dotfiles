@@ -285,7 +285,7 @@ switch-events {
         spawn "niri" "msg" "action" "power-off-monitors"
     }
     lid-open {
-        spawn "sh" "-c" "niri msg action power-on-monitors; sleep 1; niri msg action power-on-monitors"
+        spawn "sh" "-c" "niri msg action power-on-monitors; sleep 0.25; niri msg action power-on-monitors"
     }
 }
 
