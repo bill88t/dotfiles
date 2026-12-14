@@ -1,0 +1,6 @@
+name: no-browser-vault
+version: "0.1.0"
+description: "Hide browser_vault and remove vault guidance from browser automation for this profile."
+provides_tools:
+  - browser_vault
+  - browser_exec

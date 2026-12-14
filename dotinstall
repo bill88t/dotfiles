@@ -1064,6 +1064,58 @@ def install_halloy(force=False) -> None:
     print("Linking config..")
     symlink_file(HAL_SRC, HAL_DST, force=force)
 
+def install_hermes(force=False) -> None:
+    hermes = shutil.which("hermes")
+    if not hermes:
+        print("Hermes not found in PATH; skipping.")
+        return
+
+    source = SCRIPT_DIR / "hermes" / "plugins"
+    home = Path(os.environ.get("HERMES_HOME") or HOME / ".hermes").expanduser()
+    plugins = []
+    for manifest in sorted(source.glob("*/plugin.yaml")):
+        if not manifest.is_file():
+            continue
+        plugin = manifest.parent
+        target = home / "plugins" / plugin.name
+        if target.is_symlink() and target.resolve() == plugin.resolve():
+            plugins.append(plugin)
+            continue
+        if target.is_dir() and not target.is_symlink():
+            # Keep existing local installs outside Hermes's plugin discovery path.
+            backup = home / "plugin-backups" / plugin.name
+            if backup.exists() or backup.is_symlink():
+                print(f"Skipping {target}: backup already exists at {backup}")
+                continue
+            if not force:
+                try:
+                    answer = input(f"Move {target} to {backup} and link dotfiles? [y/N] ")
+                except (KeyboardInterrupt, EOFError):
+                    print("\nCancelled.")
+                    return
+                if answer.strip().lower() != "y":
+                    continue
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            target.rename(backup)
+            print(f"Backed up {target} to {backup}")
+        symlink_file(plugin, target, force=force)
+        if target.is_symlink() and target.resolve() == plugin.resolve():
+            plugins.append(plugin)
+
+    if not plugins:
+        return
+    for plugin in plugins:
+        cmd = [hermes, "plugins", "enable", plugin.name]
+        if (plugin / ".allow-tool-override").is_file():
+            cmd.append("--allow-tool-override")
+        subprocess.run(cmd, check=True)
+
+    # Exclude dotinstall itself: its command line also contains "hermes".
+    result = subprocess.run(["pkill", "-A", "-u", str(os.geteuid()), "-f", "hermes"])
+    if result.returncode != 1:  # No matching processes is fine.
+        result.check_returncode()
+
+
 def install_termuxprop(force=False) -> None:
     symlink_file(TMX_SRC, TMX_DST, force=force)
 
@@ -1097,6 +1149,7 @@ INSTALLERS = {
     "clam": install_clamav,
     "sshkeys": install_sshkeys,
     "halloy": install_halloy,
+    "hermes": install_hermes,
     "termuxprop": install_termuxprop,
     "termuxtasker": install_termuxtasker,
 }
