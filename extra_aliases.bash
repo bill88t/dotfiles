@@ -628,3 +628,9 @@ q3_k_m_quant() {
 }
 
 alias helium-debug="helium-browser --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-debug"
+
+dns_clear() {
+    sudo resolvectl flush-caches
+    sudo ip -4 neigh flush all
+    sudo ip -6 neigh flush all
+}
