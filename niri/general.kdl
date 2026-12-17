@@ -267,17 +267,10 @@ gestures {
     }
 }
 
-
-layer-rule {
-    match namespace="awww-daemon"
-    place-within-backdrop true
-}
-
 overview {
-    workspace-shadow {
-        off
-    }
     zoom 0.75
+
+    backdrop-color "#303030"
 }
 
 switch-events {

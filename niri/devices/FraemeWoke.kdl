@@ -20,10 +20,6 @@ output "DP-4" {
     position x=0 y=-1080
 }
 
-overview {
-    backdrop-color "#000000"
-}
-
 environment {
     QT_QPA_PLATFORMTHEME "qt6ct"
 }
