@@ -1073,34 +1073,45 @@ def install_hermes(force=False) -> None:
     source = SCRIPT_DIR / "hermes" / "plugins"
     home = Path(os.environ.get("HERMES_HOME") or HOME / ".hermes").expanduser()
     plugins = []
-    for manifest in sorted(source.glob("*/plugin.yaml")):
-        if not manifest.is_file():
-            continue
-        plugin = manifest.parent
-        target = home / "plugins" / plugin.name
+    def link_component(plugin, target, backup):
+        target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_symlink() and target.resolve() == plugin.resolve():
-            plugins.append(plugin)
-            continue
+            return True
         if target.is_dir() and not target.is_symlink():
             # Keep existing local installs outside Hermes's plugin discovery path.
-            backup = home / "plugin-backups" / plugin.name
             if backup.exists() or backup.is_symlink():
                 print(f"Skipping {target}: backup already exists at {backup}")
-                continue
+                return False
             if not force:
                 try:
                     answer = input(f"Move {target} to {backup} and link dotfiles? [y/N] ")
                 except (KeyboardInterrupt, EOFError):
                     print("\nCancelled.")
-                    return
+                    return None
                 if answer.strip().lower() != "y":
-                    continue
+                    return False
             backup.parent.mkdir(parents=True, exist_ok=True)
             target.rename(backup)
             print(f"Backed up {target} to {backup}")
         symlink_file(plugin, target, force=force)
-        if target.is_symlink() and target.resolve() == plugin.resolve():
-            plugins.append(plugin)
+        return target.is_symlink() and target.resolve() == plugin.resolve()
+
+    for manifest in sorted(source.glob("*/plugin.yaml")):
+        if not manifest.is_file():
+            continue
+        plugin = manifest.parent
+        backups = home / "plugin-backups"
+        linked = link_component(plugin, home / "plugins" / plugin.name, backups / plugin.name)
+        if linked is None:
+            return
+        if not linked:
+            continue
+        if (plugin / "desktop" / "plugin.js").is_file():
+            linked = link_component(plugin / "desktop", home / "desktop-plugins" / plugin.name,
+                                    backups / f"{plugin.name}-desktop")
+            if linked is None:
+                return
+        plugins.append(plugin)
 
     if not plugins:
         return
