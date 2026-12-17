@@ -98,12 +98,24 @@ upkg() {
         target="testing"
         shift
     fi
-    if (( $# != 1 )) || [[ -z "$1" ]]; then
-        printf 'Usage: upkg [--testing] exact-package-name\n' >&2
+    local pkg
+    if (( $# == 0 )); then
+        printf 'Usage: upkg [--testing] exact-package-name [exact-package-name ...]\n' >&2
         return 2
     fi
+    for pkg in "$@"; do
+        if [[ -z "$pkg" || "$pkg" == -* || "$pkg" == */* || "$pkg" == *$'\n'* ]]; then
+            printf 'Expected an exact package name, got: %q\n' "$pkg" >&2
+            return 2
+        fi
+    done
+    for pkg in "$@"; do
+        _upkg_promote_one "$target" "$pkg" || return $?
+    done
+}
 
-    local pkg="$1"
+_upkg_promote_one() {
+    local target="$1" pkg="$2"
     local built_dir="$HOME/Built"
     local repo_root=""
     local candidate metadata candidate_name candidate_arch staged_name staged_arch
@@ -113,10 +125,6 @@ upkg() {
     local stage backup payload oldpkg oldsig
     local source_stamp current_stamp source_stat_format='%d:%i:%s:%y:%z'
 
-    if [[ "$pkg" == */* || "$pkg" == *$'\n'* ]]; then
-        printf 'Package name must be an exact name, not a path: %q\n' "$pkg" >&2
-        return 2
-    fi
     for candidate in "$HOME/Repo" "/mnt/data/Repo" "/mnt/Array/Repo"; do
         if [[ -d "$candidate/repo" ]]; then
             repo_root="$candidate/repo"
@@ -151,6 +159,9 @@ upkg() {
     mapfile -d '' -t candidates < "$listing" || { rm -f -- "$listing"; return 1; }
     rm -f -- "$listing" || return 1
     for candidate in "${candidates[@]}"; do
+        # Strip -pkgver-pkgrel-arch.pkg.tar.zst; .PKGINFO still decides the match.
+        candidate_name=${candidate##*/}
+        [[ ${candidate_name%-*-*-*} == "$pkg" ]] || continue
         if ! metadata=$(bsdtar -xOf "$candidate" .PKGINFO 2>/dev/null); then
             printf 'Cannot read package metadata: %s\n' "$candidate" >&2
             return 1
@@ -249,6 +260,9 @@ upkg() {
     mapfile -d '' -t candidates < "$listing" || { rm -f -- "$listing"; return 1; }
     rm -f -- "$listing" || return 1
     for candidate in "${candidates[@]}"; do
+        # Strip -pkgver-pkgrel-arch.pkg.tar.zst; .PKGINFO still decides the match.
+        candidate_name=${candidate##*/}
+        [[ ${candidate_name%-*-*-*} == "$pkg" ]] || continue
         if ! metadata=$(bsdtar -xOf "$candidate" .PKGINFO 2>/dev/null); then
             printf 'Cannot read repository package metadata: %s\n' "$candidate" >&2
             return 1

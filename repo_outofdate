@@ -1,122 +1,142 @@
 #!/usr/bin/env python3
 
-import os
-import re
+import sys
 import tarfile
-import tempfile
-import requests
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+
 import pyalpm
+import requests
 
-PACMAN_CONF = "/etc/pacman.conf"
-BREDOS_REPOS = ["Beryllium-multilib", "Beryllium"]
-BREDOS_ANY = ["Beryllium-any"]
-UPSTREAM_REPOS = ["core", "extra"]
-EXCLUDE = ["aic8800-dkms", "iwd", "box86-git", "grub", "mkinitcpio", "pkgconf", "r8126-dkms"]
+BERYLLIUM = "https://repo.beryllium.gr/repo/{repo}/{arch}/{repo}.db"
+ARCH = "https://geo.mirror.pkgbuild.com/{repo}/os/x86_64/{repo}.db"
+ALARM = "http://de4.mirror.archlinuxarm.org/{arch}/{repo}/{repo}.db"
+AUR = "https://aur.archlinux.org/rpc/v5/info"
 
-def parse_pacman_conf():
-    repos = {}
-    current_repo = None
-    with open(PACMAN_CONF) as f:
-        for line in f:
-            line = line.strip()
-            if line.startswith("[") and line.endswith("]"):
-                current_repo = line.strip("[]")
-                repos[current_repo] = []
-            elif line.startswith("Include") and current_repo:
-                include_file = line.split("=", 1)[1].strip()
-                if os.path.exists(include_file):
-                    with open(include_file) as inc:
-                        for url in inc:
-                            url = url.strip()
-                            if url and not url.startswith("#"):
-                                if url.startswith("Server"):
-                                    url = url.split("=", 1)[1].strip()
-                                repos[current_repo].append(url)
-    return repos
+REPOS = {
+    "aarch64": ("Beryllium", "Beryllium-multilib"),
+    "x86_64": ("Beryllium",),
+    "armv7h": ("Beryllium",),
+    "riscv64": ("Beryllium",),
+    "any": ("Beryllium-any",),
+}
+EXCLUDE = {"aic8800-dkms", "iwd", "box86-git", "grub", "mkinitcpio", "pkgconf", "r8126-dkms"}
+UPSTREAM_NAMES = {}  # Beryllium name -> upstream name
 
-def fetch_db(url_template, repo, arch):
-    url_base = (
-        url_template.replace("$arch", arch)
-                    .replace("$repo", repo)
-                    .rstrip("/")
-    )
-    # Pacman repos store DBs at <base>/<repo>.db
-    db_url = f"{url_base}/{repo}.db"
-    r = requests.get(db_url, stream=True, timeout=30)
-    if r.status_code != 200:
-        return None
-    tmp = tempfile.NamedTemporaryFile(delete=False)
-    for chunk in r.iter_content(8192):
-        tmp.write(chunk)
-    tmp.close()
-    return tmp.name
 
-def parse_db(path):
+def parse_db(data):
     packages = {}
-    with tarfile.open(path, "r:*") as tar:
-        for member in tar.getmembers():
-            if "/" not in member.name:
+    with tarfile.open(fileobj=BytesIO(data), mode="r:*") as archive:
+        for member in archive:
+            if not member.isfile() or not member.name.endswith("/desc"):
                 continue
-            pkgname = member.name.split("/", 1)[0]
-            if pkgname not in packages:
-                packages[pkgname] = {}
-            if member.name.endswith("/desc"):
-                f = tar.extractfile(member)
-                if f:
-                    content = f.read().decode()
-                    name = re.search(r"%NAME%\n([^\n]+)", content)
-                    version = re.search(r"%VERSION%\n([^\n]+)", content)
-                    if name and version:
-                        packages[name.group(1)] = version.group(1)
+            lines = archive.extractfile(member).read().decode().splitlines()
+            name = lines[lines.index("%NAME%") + 1]
+            packages[name] = lines[lines.index("%VERSION%") + 1]
     return packages
 
-def aur_version(pkgname):
-    url = f"https://aur.archlinux.org/rpc/?v=5&type=info&arg[]={pkgname}"
-    r = requests.get(url, timeout=15)
-    data = r.json()
-    if data["resultcount"] == 1:
-        return data["results"][0]["Version"]
-    return None
+
+def fetch_db(url):
+    try:
+        response = requests.get(url, timeout=30)
+        response.raise_for_status()
+        return parse_db(response.content)
+    except (OSError, tarfile.TarError, EOFError, ValueError, IndexError) as error:
+        print(f"Warning: {url}: {error}", file=sys.stderr)
+        return None
+
+
+def fetch_aur(names):
+    versions = {}
+    failed = set()
+    names = sorted(names)
+    for i in range(0, len(names), 50):
+        batch = names[i : i + 50]
+        try:
+            response = requests.get(AUR, params={"arg[]": batch}, timeout=15)
+            response.raise_for_status()
+            data = response.json()
+            if data["type"] == "error":
+                raise ValueError(data["error"])
+            versions.update({p["Name"]: p["Version"] for p in data["results"]})
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Warning: AUR: {error}", file=sys.stderr)
+            failed.update(batch)
+    return versions, failed
+
 
 def main():
-    repos = parse_pacman_conf()
-    for arch in ["x86_64", "aarch64", "any"]:
+    local = {}
+    sources = {}
+    urls = set()
+    for arch, repos in REPOS.items():
+        local[arch] = [BERYLLIUM.format(arch=arch, repo=r) for r in repos]
+        sources[arch] = []
+        if arch in ("aarch64", "armv7h"):
+            sources[arch].append(("ALARM", ALARM))
+        sources[arch].append(("Arch", ARCH))
+        urls.update(local[arch])
+        for _, mirror in sources[arch]:
+            urls.update(mirror.format(arch=arch, repo=r) for r in ("core", "extra"))
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        databases = dict(zip(urls, pool.map(fetch_db, urls)))
+
+    pending = set()
+    checks = {}
+    incomplete = set()
+    for arch in REPOS:
+        packages = {}
+        for url in local[arch]:
+            if databases[url] is None:
+                incomplete.add(arch)
+            else:
+                packages.update(databases[url])
+
+        upstream = {}
+        for source, mirror in sources[arch]:
+            for repo in ("core", "extra"):
+                db = databases[mirror.format(arch=arch, repo=repo)]
+                if db is None:
+                    incomplete.add(arch)
+                    continue
+                for name, version in db.items():
+                    upstream.setdefault(name, (version, source))
+
+        checks[arch] = []
+        for name, version in sorted(packages.items()):
+            if name in EXCLUDE:
+                continue
+            key = UPSTREAM_NAMES.get(name, name)
+            if key not in upstream:
+                pending.add(key)
+            checks[arch].append((name, version, key, upstream.get(key)))
+
+    aur, failed = fetch_aur(pending)
+    total = 0
+    for arch, entries in checks.items():
         print(f"{arch}:")
-        bredos_pkgs = {}
-        upstream_pkgs = {repo: {} for repo in UPSTREAM_REPOS}
+        updates = []
+        for name, current, key, match in entries:
+            if not match and key in failed:
+                incomplete.add(arch)
+                continue
+            latest, source = match or (aur.get(key), "AUR")
+            if latest and pyalpm.vercmp(latest, current) > 0:
+                updates.append((name, current, latest, source))
 
-        # Fetch and parse upstream repos
-        for repo in UPSTREAM_REPOS:
-            for url in repos.get(repo, []):
-                db = fetch_db(url, repo, arch)
-                if db:
-                    upstream_pkgs[repo].update(parse_db(db))
-                    os.unlink(db)
-                    break
+        if updates:
+            widths = [max(map(len, column)) for column in zip(*updates)]
+            for name, old, new, source in updates:
+                print(f"  {name:<{widths[0]}}  {old:<{widths[1]}} -> {new:<{widths[2]}}  [{source}]")
+            total += len(updates)
+        if arch in incomplete:
+            print("  Incomplete scan.")
+        elif not updates:
+            print("  Up to date.")
 
-        # Fetch and parse BredOS repos
-        for repo in BREDOS_REPOS if arch != "any" else BREDOS_ANY:
-            for url in repos.get(repo, []):
-                db = fetch_db(url, repo, arch)
-                if db:
-                    bredos_pkgs.update(parse_db(db))
-                    os.unlink(db)
-                    break
+    print(f"\n{total} outdated package{'s' if total != 1 else ''} found.")
 
-        # Compare versions
-        for pkg, bredos_ver in bredos_pkgs.items():
-            if pkg not in EXCLUDE:
-                upstream_ver = None
-                for repo in UPSTREAM_REPOS:
-                    if pkg in upstream_pkgs[repo]:
-                        upstream_ver = upstream_pkgs[repo][pkg]
-                        break
-                if not upstream_ver:
-                    upstream_ver = aur_version(pkg)
-                if upstream_ver:
-                    cmp_result = pyalpm.vercmp(upstream_ver, bredos_ver)
-                    if cmp_result > 0:
-                        print(f"  - {pkg}: {bredos_ver} -> {upstream_ver}")
 
 if __name__ == "__main__":
     main()
