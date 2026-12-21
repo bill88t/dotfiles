@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 import socket
+import json
+import tempfile
 
 HOME = Path.home()
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -129,6 +131,7 @@ BASE_PKGS = [
     "unp",
     "most",
     "rsync",
+    "seahorse",
 ]
 
 DOCKER_PKGS = [
@@ -1112,6 +1115,24 @@ def install_hermes(force=False) -> None:
             if linked is None:
                 return
         plugins.append(plugin)
+
+    subprocess.run([hermes, "config", "set", "nous.guest", "false"], check=True)
+    auth = (home / "auth.json").resolve()
+    if auth.is_file():
+        data = json.loads(auth.read_text(encoding="utf-8"))
+        providers = data.get("providers")
+        if isinstance(providers, dict) and "nous" in providers:
+            del providers["nous"]
+            # Replace atomically with a private file, preserving other credentials.
+            tmp = tempfile.NamedTemporaryFile(mode="w", dir=auth.parent, delete=False)
+            pending = Path(tmp.name)
+            try:
+                with tmp:
+                    json.dump(data, tmp, indent=2)
+                    tmp.write("\n")
+                pending.replace(auth)
+            finally:
+                pending.unlink(missing_ok=True)
 
     if not plugins:
         return
