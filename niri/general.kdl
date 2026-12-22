@@ -288,6 +288,8 @@ binds {
     Mod+B { spawn "helium-browser"; }
     Mod+D { spawn "/home/bill88t/git/dotfiles/appmenu_fuzzel"; }
     Mod+S { spawn "/home/bill88t/git/dotfiles/special_fuzzel"; }
+    Mod+Grave { spawn "nirikat-launcher" "--tray"; }
+    Mod+Shift+Grave { spawn "nirikat-launcher" "--notification"; }
     Mod+M { spawn "thunderbird"; }
     Mod+C { spawn "mate-calc"; }
     Mod+H { spawn "hermes-desktop"; }
