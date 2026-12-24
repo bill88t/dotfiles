@@ -1308,7 +1308,7 @@ async function refreshQuotaCache(scope) {
 	if (_refreshInFlight.has(key)) return false;
 	_refreshInFlight.add(key);
 	try {
-		await quotaCli(scope, ["quota", "refresh"]);
+		await quotaCli(scope, ["quota", "refresh"], 30_000);
 		return true;
 	} catch {
 		return false;
