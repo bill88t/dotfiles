@@ -1,0 +1,130 @@
+#!/usr/bin/env -S python3 -I
+"""Remove files without descending into home directories or mount points."""
+
+import argparse
+import os
+import pwd
+import stat
+import sys
+
+
+DIR = os.O_PATH | os.O_DIRECTORY
+
+
+def identity(info):
+    return info.st_dev, info.st_ino
+
+
+def protected_dirs():
+    homes = {"/", "/home", os.path.expanduser("~"), pwd.getpwuid(os.getuid()).pw_dir}
+    if "SUDO_UID" in os.environ:
+        homes.add(pwd.getpwuid(int(os.environ["SUDO_UID"])).pw_dir)
+    protected = set()
+    for path in homes:
+        try:
+            protected.add(identity(os.stat(path)))
+        except FileNotFoundError:
+            continue
+    return protected
+
+
+def mount_id(fd):
+    # Unlike st_dev, Linux mount IDs distinguish same-filesystem bind mounts.
+    with open(f"/proc/self/fdinfo/{fd}") as info:
+        for line in info:
+            if line.startswith("mnt_id:"):
+                return int(line.split()[1])
+    raise OSError("cannot verify mount ID")
+
+
+def check(fd, parent, protected, path):
+    if identity(os.fstat(fd)) in protected or mount_id(fd) != mount_id(parent):
+        raise OSError(f"refusing protected path or mount point: {path!r}")
+
+
+def check_link(parent, name, protected, path):
+    # Check explicit symlink operands, but never delete their referents.
+    try:
+        target = os.open(name, os.O_PATH, dir_fd=parent)
+    except FileNotFoundError:
+        return  # Dangling link.
+    try:
+        if identity(os.fstat(target)) in protected:
+            raise OSError(f"refusing link to protected path: {path!r}")
+        resolved = os.readlink(f"/proc/self/fd/{target}")
+        base = os.open(os.path.dirname(resolved), DIR)
+        try:
+            check(target, base, protected, path)
+        finally:
+            os.close(base)
+    finally:
+        os.close(target)
+
+
+def visit(parent, name, path, args, protected, delete, explicit=False):
+    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        check(fd, parent, protected, path)
+        info = os.fstat(fd)
+        directory = stat.S_ISDIR(info.st_mode)
+        if explicit and stat.S_ISLNK(info.st_mode):
+            check_link(parent, name, protected, path)
+        if explicit and path.endswith("/") and not directory:
+            raise OSError(f"not a directory: {path!r}")
+        if directory:
+            if args.recursive:
+                # Traverse the checked directory, never reopen it by name.
+                reader = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+                try:
+                    for child in os.listdir(reader):
+                        visit(fd, child, os.path.join(path, child), args, protected, delete)
+                finally:
+                    os.close(reader)
+            elif not args.dir:
+                raise OSError(f"is a directory (use -r or -d): {path!r}")
+        if delete:
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if identity(current) != identity(info):
+                raise OSError(f"object changed: {path!r}")
+            remove = os.rmdir if directory else os.unlink
+            remove(name, dir_fd=parent)
+            if args.verbose:
+                print(f"removed {path!r}")
+    finally:
+        os.close(fd)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("-r", "-R", "--recursive", action="store_true")
+    parser.add_argument("-d", "--dir", action="store_true", help="remove empty directories")
+    parser.add_argument("-f", "--force", action="store_true", help="ignore missing paths only")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("paths", nargs="*")
+    args = parser.parse_intermixed_args()
+    if not args.paths and not args.force:
+        parser.error("missing operand")
+    protected = protected_dirs()
+    # Preflight the entire batch before unlinking anything. Repeat all checks
+    # during removal in case the tree or mount namespace changed.
+    for delete in (False, True):
+        for path in args.paths:
+            base, name = os.path.split(path.rstrip("/"))
+            if name in ("", ".", ".."):
+                raise OSError(f"refusing unsafe operand: {path!r}")
+            try:
+                parent = os.open(base or ".", DIR)
+                try:
+                    visit(parent, name, path, args, protected, delete, explicit=True)
+                finally:
+                    os.close(parent)
+            except FileNotFoundError as exc:
+                if not args.force or exc.filename not in (base, name):
+                    raise
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, KeyError, ValueError, RecursionError) as error:
+        sys.exit(f"srm: {error}")
