@@ -94,13 +94,13 @@ _upkg_abort_transaction() {
 
 upkg() {
     local target="stable"
-    if [[ "${1:-}" == "--testing" ]]; then
-        target="testing"
+    if [[ "${1:-}" == "--testing" || "${1:-}" == "--experimental" ]]; then
+        target="${1#--}"
         shift
     fi
     local pkg
     if (( $# == 0 )); then
-        printf 'Usage: upkg [--testing] exact-package-name [exact-package-name ...]\n' >&2
+        printf 'Usage: upkg [--testing|--experimental] exact-package-name [exact-package-name ...]\n' >&2
         return 2
     fi
     for pkg in "$@"; do
@@ -189,17 +189,17 @@ _upkg_promote_one() {
     fi
     case "$arch" in
         aarch64|x86_64|riscv64)
-            if [[ "$target" == testing ]]; then
-                repo_dir="$repo_root/Beryllium-testing/$arch"
-                dbbase="Beryllium-testing"
+            if [[ "$target" == testing || "$target" == experimental ]]; then
+                dbbase="Beryllium-$target"
+                repo_dir="$repo_root/$dbbase/$arch"
             else
                 repo_dir="$repo_root/Beryllium/$arch"
                 dbbase="Beryllium"
             fi
             ;;
         any)
-            if [[ "$target" == testing ]]; then
-                printf 'The testing repository has no any-architecture target.\n' >&2
+            if [[ "$target" == testing || "$target" == experimental ]]; then
+                printf 'The %s repository has no any-architecture target.\n' "$target" >&2
                 return 1
             fi
             repo_dir="$repo_root/Beryllium-any/any"
