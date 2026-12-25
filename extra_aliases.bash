@@ -634,3 +634,5 @@ dns_clear() {
     sudo ip -4 neigh flush all
     sudo ip -6 neigh flush all
 }
+
+alias btrfs-clear="sudo btrfs device stats --reset"
