@@ -29,6 +29,8 @@ GPG_SSH_SRC = SCRIPT_DIR / "sshcontrol"
 GPG_SSH_DST = HOME / ".gnupg" / "sshcontrol"
 GPG_CON_SRC = SCRIPT_DIR / "gpg.conf"
 GPG_CON_DST = HOME / ".gnupg" / "gpg.conf"
+SSH_CONF_SRC = SCRIPT_DIR / "ssh_config"
+SSH_CONF_DST = HOME / ".ssh" / "config"
 
 NIRI_SRC = SCRIPT_DIR / "niri"
 NIRI_DST = HOME / ".config" / "niri"
@@ -395,6 +397,7 @@ def install_gpgconf(force=False):
     symlink_file(GPG_SC_SRC, GPG_SC_DST, force=force)
     symlink_file(GPG_SSH_SRC, GPG_SSH_DST, force=force)
     symlink_file(GPG_CON_SRC, GPG_CON_DST, force=force)
+    symlink_file(SSH_CONF_SRC, SSH_CONF_DST, force=force)
 
     try:
         subprocess.run(

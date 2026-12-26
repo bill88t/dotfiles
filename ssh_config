@@ -1,0 +1,2 @@
+Host *
+    IdentityAgent /run/user/%i/gnupg/S.gpg-agent.ssh
