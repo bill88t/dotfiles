@@ -1,3 +1,11 @@
+charge() {
+    if [[ $# != 1 || ! $1 =~ ^(0|[1-9][0-9]?|100)$ ]]; then
+        echo 'Usage: charge <0-100>' >&2
+        return 2
+    fi
+    printf '%s\n' "$1" | sudo tee /sys/class/power_supply/sc8886-input/charge_control_end_threshold >/dev/null
+}
+
 bake() {
     cd /home/bill88t/git/Beryllium
 
