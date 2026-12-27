@@ -367,7 +367,8 @@ def parse_ranges(input_str) -> set:
 def list_groups():
     print("Available install targets:")
     for k in INSTALLERS:
-        print(f" - {k}")
+        note = " (opt-in: disable core storage and processing)" if k == "coredumps" else ""
+        print(f" - {k}{note}")
 
 
 def install_gitconf(force=False):
@@ -419,12 +420,138 @@ def interactive_mode(force=False):
         print("\nCancelled.")
         return
     if not selection:
-        selected = list(INSTALLERS.keys())
+        selected = [name for name in INSTALLERS if name != "coredumps"]
     else:
         selected = [s for s in re.split(r"[,\s]+", selection) if s in INSTALLERS]
 
     for group in selected:
         INSTALLERS[group](force=force)
+
+
+def doctor() -> int:
+    """Inspect the checkout and installed targets without sourcing or installing them."""
+    host = socket.gethostname()
+    print(f"Checking {SCRIPT_DIR} on {host}")
+    issues = 0
+
+    def warn(message):
+        nonlocal issues
+        issues += 1
+        print(f"[!] {message}")
+
+    def check_target(src, dst, *, copied=False):
+        try:
+            if dst.is_symlink() and not dst.exists():
+                warn(f"Broken link: {dst} -> {dst.readlink()}")
+            elif not dst.exists():
+                return  # Optional group not installed.
+            elif not src.exists():
+                warn(f"Missing source: {src} for {dst}")
+            elif copied:
+                if not dst.is_file() or src.read_bytes() != dst.read_bytes():
+                    warn(f"{dst} differs from {src}")
+            elif not dst.is_symlink() or not dst.samefile(src):
+                warn(f"Expected {dst} to link to {src}")
+        except OSError as exc:
+            warn(str(exc))
+
+    news = SCRIPT_DIR / f"newsrc.{host}"
+    fallback = SCRIPT_DIR / "newsrc.generic"
+    if not fallback.is_file():
+        warn(f"Missing fallback: {fallback}")
+    if not news.is_file():
+        print(f"[i] No newsrc.{host}; installer uses newsrc.generic")
+        news = fallback
+    for src, dst in (
+        (ALACRITTY_SOURCE, ALACRITTY_TARGET), (MATLAB_DSK_SRC, MATLAB_DSK_DST),
+        (GPG_CONF_SRC, GPG_CONF_DST), (GPG_SC_SRC, GPG_SC_DST),
+        (GPG_SSH_SRC, GPG_SSH_DST), (GPG_CON_SRC, GPG_CON_DST),
+        (SSH_CONF_SRC, SSH_CONF_DST), (HAL_SRC, HAL_DST), (TMX_SRC, TMX_DST),
+        (MICRO_CONF_SRC, MICRO_CONF_DST), (MICRO_CONF_FAST_SRC, MICRO_CONF_FAST_DST),
+        (MICRO_BIND_SRC, MICRO_BIND), (MICRO_BIND_SRC, MICRO_BIND_FAST),
+        (MICRO_COLOR_SRC, MICRO_COLOR), (MICRO_COLOR_SRC, MICRO_COLOR_FAST),
+        (MICRO_BACK, MICRO_BACK_FAST), (MICRO_BUFF, MICRO_BUFF_FAST),
+        (MICRO_PLUG, MICRO_PLUG_FAST), (news, HOME / ".newsrc"),
+    ):
+        check_target(src, dst)
+    for src, dst in (
+        (GIT_CONF_SRC, GIT_CONF_DST), (MAKEPKG_SRC, MAKEPKG_DST),
+        (KEYCHRON_RULES_SRC, KEYCHRON_RULES_DST),
+        (AUTH_KEYS_SRC, AUTH_KEYS_DST / "authorized_keys"),
+    ):
+        check_target(src, dst, copied=True)
+    for folder, target in ((KEYD_SRC, KEYD_DST), (TMX_TSK_SRC, TMX_TSK_DST)):
+        for src in folder.glob("*"):
+            if src.is_file():
+                check_target(src, target / src.name, copied=True)
+
+    # Keep full filenames, including any malformed extensionless installed paths.
+    source = re.compile(r"^\s*(#?)\s*(?:\.|source)\s+~/git/dotfiles/([\w.-]+)(?=\s|$)", re.M)
+    commands = {
+        "git_aliases.bash": ("git",), "serial_aliases.bash": ("tio",),
+        "docker_aliases.bash": ("docker",), "rkdev_aliases.bash": ("rkdeveloptool",),
+        "veracrypt_aliases.bash": ("veracrypt",), "ssh_aliases.bash": ("ssh", "sftp"),
+        "cp_aliases.bash": ("make",), "zoxide_loader.bash": ("zoxide",),
+    }
+    try:
+        template = {name for _, name in source.findall(BASHRC_SOURCE.read_text())}
+        modules = {p.name for p in SCRIPT_DIR.glob("*.bash") if p.is_file()}
+        for name in sorted(modules - template):
+            warn(f"Not registered in bashrc: {name}")
+        for name in sorted(template - modules):
+            warn(f"Missing bashrc module: {name}")
+    except (OSError, UnicodeError) as exc:
+        warn(str(exc))
+    try:
+        enabled = [name for comment, name in source.findall(BASHRC_TARGET.read_text()) if not comment]
+        if not enabled:
+            warn(f"No active dotfiles modules found in {BASHRC_TARGET}")
+        for name in enabled:
+            if not (HOME / "git" / "dotfiles" / name).is_file():
+                warn(f"Missing enabled module: {name}")
+            for cmd in commands.get(name, ()):
+                if not command_exists(cmd):
+                    warn(f"{name}: {cmd} not found on PATH")
+    except (OSError, UnicodeError) as exc:
+        warn(str(exc))
+
+    try:
+        if COREDUMP_DST.is_symlink():
+            warn(f"Unexpected coredump policy symlink: {COREDUMP_DST}")
+        elif COREDUMP_DST.exists() and COREDUMP_DST.read_bytes() != COREDUMP_POLICY:
+            warn(f"{COREDUMP_DST} differs from the coredumps policy")
+    except OSError as exc:
+        warn(str(exc))
+
+    niri = NIRI_DST / "config.kdl"
+    device = NIRI_SRC / "devices" / f"{host}.kdl"
+    if niri.exists() or niri.is_symlink():
+        try:
+            text = (NIRI_SRC / "general.kdl").read_text()
+            if device.is_file():
+                text = merge_kdl_documents(text, device.read_text())
+            else:
+                print(f"[i] No {device.name}; using general.kdl only")
+            if niri.read_text() != _finalize_kdl_text(text) + "\n":
+                warn(f"{niri} differs from the generated configuration for {host}")
+        except (OSError, ValueError) as exc:
+            warn(f"Niri: {exc}")
+
+    # Use tracked modes, not shebangs: some scripts are only meant to be sourced.
+    try:
+        index = subprocess.run(
+            ["git", "ls-files", "--stage", "-z"], cwd=SCRIPT_DIR,
+            capture_output=True, check=True,
+        )
+        for entry in index.stdout.split(b"\0"):
+            if entry.startswith(b"100755 "):
+                path = SCRIPT_DIR / os.fsdecode(entry.split(b"\t", 1)[1])
+                if not path.is_file() or not os.access(path, os.X_OK):
+                    warn(f"Missing or not executable: {path}")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        warn(f"Cannot check executable permissions: {exc}")
+    print(f"Doctor: {issues} issue(s)")
+    return int(bool(issues))
 
 
 def main():
@@ -438,7 +565,16 @@ def main():
     parser.add_argument(
         "-q", "--nopacman", action="store_true", help="Skip pacman-installing packages"
     )
+    parser.add_argument(
+        "--doctor", action="store_true",
+        help="Check dotfiles without installing anything (exit 1 for findings)",
+    )
     args = parser.parse_args()
+
+    if args.doctor:
+        if args.group or args.replace or args.nopacman:
+            parser.error("--doctor must be used alone")
+        raise SystemExit(doctor())
 
     if args.group:
         if args.group not in INSTALLERS:
@@ -915,17 +1051,28 @@ def install_makepkg(force=False) -> None:
     subprocess.run(["rm", MAKEPKG_DST])
     subprocess.run(["cp", "-v", MAKEPKG_SRC, MAKEPKG_DST])
 
-def install_base(force=False) -> None:
-    # Disable coredumps
+
+COREDUMP_DST = Path("/etc/systemd/coredump.conf.d/90-dotfiles.conf")
+COREDUMP_POLICY = b"[Coredump]\nStorage=none\nProcessSizeMax=0\n"
+
+
+def install_coredumps(force=False) -> None:
+    if COREDUMP_DST.is_symlink():
+        raise SystemExit(f"Refusing to overwrite symlink: {COREDUMP_DST}")
+    if COREDUMP_DST.exists():
+        if COREDUMP_DST.read_bytes() == COREDUMP_POLICY:
+            print("Coredump policy already installed.")
+            return
+        if not force:
+            raise SystemExit(f"{COREDUMP_DST} differs; use --replace to overwrite it.")
     subprocess.run(
-        [
-            "sudo",
-            "bash",
-            "-c",
-            'mkdir -p /etc/systemd && if ! grep -q "Storage=none" /etc/systemd/coredump.conf 2>/dev/null; then echo -e "[Coredump]\nStorage=none\nProcessSizeMax=0" > /etc/systemd/coredump.conf; fi && systemctl daemon-reexec && systemctl daemon-reload && systemctl restart systemd-coredump.socket 2>/dev/null || true && rm -rf /var/lib/systemd/coredump/* 2>/dev/null || true',
-        ],
-        check=True,
+        ["sudo", "install", "-Dm644", "/dev/stdin", COREDUMP_DST],
+        input=COREDUMP_POLICY, check=True,
     )
+    print(f"Disabled future core storage and processing via {COREDUMP_DST}")
+
+
+def install_base(force=False) -> None:
 
     # Install core packages
     if not install_packages(BASE_PKGS):
@@ -935,14 +1082,12 @@ def install_base(force=False) -> None:
     if (not command_exists("yay")) and not install_packages(["yay"]):
         print("yay not in repos, installing off of aur")
 
-        try:
-            os.mkdir("{HOME}/git")
-        except:
-            pass
-        os.chdir(HOME)
-        subprocess.run(["git", "clone", "https://aur.archlinux.org/yay-bin"], check=False)
-        os.chdir("yay-bin")
-        subprocess.run(["makepkg", "-si"], check=True)
+        repo = HOME / "git" / "yay-bin"
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "clone", "https://aur.archlinux.org/yay-bin", repo], check=True
+        )
+        subprocess.run(["makepkg", "-si"], cwd=repo, check=True)
 
 
 def bredify(force=False) -> None:
@@ -1167,6 +1312,7 @@ def install_termuxtasker(force=False) -> None:
 
 INSTALLERS = {
     "base": install_base,
+    "coredumps": install_coredumps,
     "bredify": bredify,
     "bashrc": install_bashrc,
     "alacritty": install_alacritty,
