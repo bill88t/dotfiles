@@ -9,8 +9,7 @@
  * Route /quota (full pane) + docked right pane + sidebar nav.
  *
  * Data path: host.requestProfile(route, 'cli.exec', {argv: ['quota', 'status', '--json']})
- *   → focused profile's Hermes CLI → quota_cache.json (offline, fast).
- * Refresh: host.requestProfile(route, 'cli.exec', {argv: ['quota', 'refresh']}).
+ *   → focused profile's Hermes CLI refreshes and returns JSON in one call.
  *
  * SINGLE SOURCE FILE: keep only at <hermes home>/desktop-plugins/quota/plugin.js.
  * Do NOT also place a copy under profiles/<name>/desktop-plugins/quota.
@@ -364,40 +363,7 @@ function setPaneDetail(mode) {
 	setStored(PANE_DETAIL_KEY, mode, paneDetailAtom);
 }
 
-// refreshInterval: statusbar/pane poll cadence in seconds (persisted as number).
-const REFRESH_INTERVAL_KEY = "refreshInterval";
-const REFRESH_INTERVAL_DEFAULT = 600;
-const REFRESH_INTERVAL_MIN = 15;
-const REFRESH_INTERVAL_MAX = 600;
-
-const refreshIntervalAtom = atom(REFRESH_INTERVAL_DEFAULT);
-
-function applyStoredRefreshInterval() {
-	try {
-		const v = CTX.storage.get(REFRESH_INTERVAL_KEY);
-		const n = Number(v);
-		const clamped = isNaN(n)
-			? REFRESH_INTERVAL_DEFAULT
-			: Math.max(
-					REFRESH_INTERVAL_MIN,
-					Math.min(REFRESH_INTERVAL_MAX, Math.round(n)),
-				);
-		refreshIntervalAtom.set(clamped);
-	} catch {
-		/* noop */
-	}
-}
-
-function setRefreshInterval(seconds) {
-	const n = Number(seconds);
-	const clamped = isNaN(n)
-		? REFRESH_INTERVAL_DEFAULT
-		: Math.max(
-				REFRESH_INTERVAL_MIN,
-				Math.min(REFRESH_INTERVAL_MAX, Math.round(n)),
-			);
-	setStored(REFRESH_INTERVAL_KEY, clamped, refreshIntervalAtom);
-}
+const REFRESH_INTERVAL_S = 30;
 
 // Apply every persisted setting from storage on plugin load.
 function applyStoredAll() {
@@ -405,7 +371,6 @@ function applyStoredAll() {
 	applyStoredSurfaceVisibility();
 	applyStoredStatusbarMode();
 	applyStoredPaneDetail();
-	applyStoredRefreshInterval();
 	applyStoredDisabledProviders();
 	applyStoredMonitor();
 }
@@ -1028,18 +993,11 @@ function formatAgeSeconds(seconds) {
 
 // ---- data hook (cli.exec instead of REST) ----------------------------------
 //
-// Two-phase by design. The POLL reads the backend cache (`--cached`, never the
-// network), so the configured interval IS the cadence; the refresh is fired
-// out-of-band. Blocking the poll on a provider fetch is what stretched a 60s
-// setting to 100-200s (providers ran one after another, and one flaky endpoint
-// held the whole sweep). The last payload is kept in storage, so a plugin
-// reload or a gateway switch paints from it immediately instead of waiting for
-// a CLI spawn.
+// Paint the profile's stored snapshot while the background request runs.
 
 const QUOTA_QUERY_KEY = ["quota", "widget"];
 const SNAPSHOT_KEY = "lastPayload";
 const CLI_TIMEOUT_MS = 15_000;
-const _refreshInFlight = new Set();
 
 function normalizeQuotaScope(owner) {
 	const connectionId = String(owner?.connectionId || "").trim();
@@ -1301,74 +1259,92 @@ async function quotaCli(scope, argv, timeoutMs = CLI_TIMEOUT_MS, options) {
 	}
 }
 
-/** Out-of-band refresh: at most one in flight, never awaited by the UI. */
-async function refreshQuotaCache(scope) {
-	if (!scope) return false;
-	const key = JSON.stringify([scope.connectionId, scope.profile]);
-	if (_refreshInFlight.has(key)) return false;
-	_refreshInFlight.add(key);
-	try {
-		await quotaCli(scope, ["quota", "refresh"], 30_000);
-		return true;
-	} catch {
-		return false;
-	} finally {
-		_refreshInFlight.delete(key);
+// One background clock per gateway/profile. A tick starts one query, never
+// a refresh followed by a second CLI spawn. Slow reads keep their slot.
+const quotaClocks = new Map();
+function watchQuota(scope, qc) {
+	if (!scope) return;
+	const key = quotaSnapshotKey(scope);
+	let clock = quotaClocks.get(key);
+	if (!clock) {
+		const queryKey = quotaQueryKey(scope);
+		const refresh = () => {
+			void qc.refetchQueries({ queryKey, exact: true, type: "active" }, { cancelRefetch: false });
+		};
+		const period = REFRESH_INTERVAL_S * 1000;
+		const catchUp = () => {
+			if (document.hidden) return;
+			const state = qc.getQueryState(queryKey);
+			const age = state?.data?.age_s;
+			if (typeof age !== "number" || Date.now() - state.dataUpdatedAt + age * 1000 >= period) refresh();
+		};
+		document.addEventListener("visibilitychange", catchUp);
+		window.addEventListener("focus", catchUp);
+		clock = { users: 0, timer: setInterval(refresh, period), catchUp };
+		quotaClocks.set(key, clock);
 	}
+	clock.users++;
+	return () => {
+		if (--clock.users === 0) {
+			clearInterval(clock.timer);
+			document.removeEventListener("visibilitychange", clock.catchUp);
+			window.removeEventListener("focus", clock.catchUp);
+			quotaClocks.delete(key);
+		}
+	};
 }
+
+// Keep fallback values out of the actual provider data used by the monitor.
+function barReadings(providers, previous) {
+	const prior = previous?.barProviders || previous?.providers || {};
+	const rows = { ...providers };
+	for (const [pid, old] of Object.entries(prior)) {
+		const next = asProvider(providers[pid]);
+		if (!isConfigured(old) || isUnconfigured(next)) continue;
+		if (next?.account_label && next.account_label !== old.account_label) continue;
+		const unreadable = (p) => pid === "openai-codex"
+			? !providerEntries({ [pid]: p }).some(([, account]) => codexRemaining(account) != null)
+			: worstWindow(p) == null && !accountFacts(p).balances.length && accountFacts(p).available == null;
+		if ((!next || isNoData(next) || unreadable(next)) && !unreadable(old)) {
+			rows[pid] = { ...old, cachedOnly: true };
+		}
+	}
+	return rows;
+}
+
 function useQuota() {
 	const qc = useQueryClient();
-	const intervalSec = useValue(refreshIntervalAtom);
 	const owner = useValue(host.state.focusedSessionOwner);
 	const scope = normalizeQuotaScope(owner);
 	const queryKey = quotaQueryKey(scope);
-	const intervalMs = Math.max(5, intervalSec) * 1000;
+	useEffect(() => watchQuota(scope, qc), [qc, scope?.connectionId, scope?.profile]);
 	return useQuery({
 		queryKey,
 		queryFn: async () => {
-			const result = await quotaCli(scope, [
-				"quota",
-				"status",
-				"--json",
-				"--cached",
-			]);
-			// cli.exec exposes stdout and stderr as one string; parse the quota
-			// value while ignoring gateway diagnostics. Keep the full envelope so
-			// Keep the full envelope for cache age, timezone, and version metadata.
-			let data = null;
+			const previous = qc.getQueryData(queryKey) || readSnapshot(scope);
 			try {
-				data = parseJsonOutput(result.output || "{}", "providers");
-			} catch {
-				// Unreadable this poll. The last good snapshot is left in place --
-				// writing {} here meant one bad read erased the payload, so a
-				// reload afterwards painted nothing. The refresh below still
-				// fires, so a transient gateway diagnostic self-heals.
+				// Reuse a just-completed manual refresh. Allow the full 20s sweep
+				// budget plus gateway and process startup time.
+				const result = await quotaCli(scope, ["quota", "status", "--json", "--max-age", "5"], 30_000);
+				const data = parseJsonOutput(result.output || "{}", "providers");
+				if (!asProvider(data?.providers) || !Object.keys(data.providers).length) {
+					throw new Error("Empty quota snapshot");
+				}
+				data.barProviders = barReadings(data.providers, previous);
+				writeSnapshot(scope, data);
+				return data;
+			} catch (error) {
+				console.warn("[quota] Could not read fresh quota; keeping last snapshot", error?.name);
+				if (!previous) throw error;
+				return { ...previous, age_s: null, cachedOnly: true };
 			}
-			if (data) writeSnapshot(scope, data);
-			// Missing age (no cache yet on this gateway) counts as stale.
-			const rawAge = data ? data.age_s : null;
-			// `>=`, not `>`: a payload exactly one interval old is already due.
-			// With `>` the poll drifted a full interval behind, permanently.
-			const stale =
-				rawAge == null ||
-				!Number.isFinite(Number(rawAge)) ||
-				Number(rawAge) >= intervalSec;
-			// Fire the refresh off the poll path and update when it lands.
-			if (stale) {
-				void refreshQuotaCache(scope).then((refreshed) => {
-					if (refreshed) qc.invalidateQueries({ queryKey });
-				});
-			}
-			return data;
 		},
 		placeholderData: readSnapshot(scope),
 		enabled: Boolean(scope),
-		refetchInterval: intervalMs,
-		// The user asked for this cadence; honour it while the window is
-		// unfocused instead of silently pausing the poll.
 		refetchIntervalInBackground: true,
-		staleTime: Math.max(5_000, Math.floor(intervalMs / 2)),
-		retry: 1,
+		refetchOnWindowFocus: false,
+		staleTime: 15_000,
+		retry: false,
 	});
 }
 
@@ -1404,7 +1380,7 @@ function QuotaChipWithBar() {
 	const stale = useCodexStale(data, isError || isPlaceholderData);
 	const alerts = useQuotaChipAlerts();
 	const providers =
-		data && data.providers ? statusEntries(data.providers, stale) : [];
+		data && data.providers ? statusEntries(data.barProviders || data.providers, stale) : [];
 	const special = data && data.providers && isProviderEnabled("openai-codex") && data.providers["openai-codex"]
 		? codexSpecial(data) : null;
 	let worst = null;
@@ -1482,7 +1458,7 @@ function codexValue(remaining) {
 }
 
 function useCodexStale(data, untrusted = false) {
-	const interval = useValue(refreshIntervalAtom);
+	const interval = REFRESH_INTERVAL_S;
 	const now = useNow(5_000);
 	const received = useRef({ data, at: now });
 	if (received.current.data !== data) received.current = { data, at: now };
@@ -1499,8 +1475,7 @@ function statusEntries(providers, stale = false) {
 		// Preserve the original OpenAI Codex headline even with a saved label.
 		if (accounts.length === 1) accounts[0] = { ...accounts[0], account_label: "" };
 		const selected = accounts.find((a) => codexRemaining(a) !== 0) || accounts[0];
-		// Preserve cached display selection without ranking stale quota as fresh.
-		return [pid, { ...selected, display_selected_index: accounts.indexOf(selected), display_accounts: accounts, display_stale: stale, display_cached_remaining: codexRemaining(selected), display_remaining: stale ? null : codexRemaining(selected) }];
+		return [pid, { ...selected, display_selected_index: accounts.indexOf(selected), display_accounts: accounts, display_stale: stale || provider.cachedOnly, display_remaining: codexRemaining(selected) }];
 	});
 }
 
@@ -1532,7 +1507,7 @@ function codexAccountsTip(provider, special) {
 		const planText = account.plan ? ` · ${account.plan}` : "";
 		lines.push(`${marker} ${account.account_label || tr("accountN", index + 1)}${planText} · ${value}${provider.display_stale ? ` · ${tr("stale")}` : ""}${error}`);
 		// Keep historical/model-specific details in the pane, not in this summary.
-		if (provider.display_stale || account.unavailable_reason) continue;
+		if (account.unavailable_reason) continue;
 		const windows = asWindowList(account.windows).filter((w) => ["Session", "Weekly"].includes(w.label));
 		for (const w of windows) {
 			const r = codexRemaining({ windows: [w] });
@@ -1549,12 +1524,12 @@ function codexAccountsTip(provider, special) {
 }
 
 function ProviderChip({ pid, provider, alert = null, special = null }) {
-	const cachedRemaining = provider?.display_stale ? provider.display_cached_remaining : provider?.display_remaining;
+	const cachedRemaining = provider?.display_remaining;
 	const r = provider && provider.unavailable_reason ? null : provider?.display_accounts ? cachedRemaining : worstWindow(provider);
 	const staleValue = Boolean(provider?.display_accounts && provider.display_stale && r != null);
 	const facts = accountFacts(provider);
 	const value = provider?.display_accounts ? codexValue(r) : provider && provider.unavailable_reason ? tr("valueUnavailable") : r != null ? fmtPct(r) : facts.balances.length ? facts.balances.map((b) => balanceText(b)).join(" · ") : facts.available === true ? tr("valueAvailable") : facts.available === false ? tr("valueUnavailable") : "—";
-	const tone = provider?.display_accounts ? (provider.display_stale ? "muted" : toneForRemaining(r)) : providerTone(provider);
+	const tone = provider?.display_accounts ? toneForRemaining(r) : providerTone(provider);
 	const dot = toneColor(tone);
 	const label = providerDisplayName(pid, provider);
 	const tip = makeProviderTip(pid, provider, special);
@@ -1575,7 +1550,7 @@ function ProviderChip({ pid, provider, alert = null, special = null }) {
 					? jsx(Ring, { value: r, tone, size: 13, stroke: 2, label: fmtPct(r) })
 					: jsx("span", { className: "inline-block h-1.5 w-1.5 rounded-full", style: { background: dot } }),
 				jsx("span", { children: label }),
-				jsx("span", { className: "tabular-nums", style: staleValue ? { textDecoration: "line-through" } : undefined, children: value }),
+				jsx("span", { className: "tabular-nums", children: value }),
 				// No alert -> no child at all: a plain chip keeps exactly
 				// [dot/ring, name, value].
 				...(alert ? [jsx(ChipAlert, { alert })] : []),
@@ -1652,6 +1627,7 @@ function makeProviderTip(pid, provider, special) {
 		return lines.join("\n");
 	}
 	const lines = providerWindowLines(pid, provider);
+	if (provider.cachedOnly) lines.push(tr("stale"));
 	const facts = accountFacts(provider);
 	lines.push(...facts.balances.map((b) => tr("accountBalanceLine", balanceText(b))));
 	if (facts.available != null) lines.push(tr("apiCallsAvailable", facts.available));
@@ -1706,8 +1682,8 @@ function StatusBar() {
 	// Keep unavailable saved accounts visible alongside healthy siblings.
 	// A failed fetch (no-data) keeps its own slot as a muted light; only
 	// unconfigured providers stay hidden; visibility settings apply to all accounts.
-	const entries = statusEntries(data.providers, stale)
-		.filter(([pid]) => (!isError || pid === "openai-codex") && isProviderEnabled(pid))
+	const entries = statusEntries(data.barProviders || data.providers, stale)
+		.filter(([pid]) => isProviderEnabled(pid))
 		.filter(([, p]) => p?.display_accounts || isConfigured(p) || isNoData(p));
 	if (entries.length === 0) return jsx(StatusDot, { tone: "muted" });
 	// Provider-level Codex announcement, surfaced once in the hover tip.
@@ -2349,22 +2325,9 @@ function ShowDockedPaneControl() {
 
 function RefreshIntervalControl() {
 	const t = useQT();
-	const seconds = useValue(refreshIntervalAtom);
 	return jsx(SettingRow, {
 		label: t("refreshIntervalLabel"),
-		hint: t("refreshIntervalHint", seconds, REFRESH_INTERVAL_MIN, REFRESH_INTERVAL_MAX),
-		children: [
-			jsx(Input, {
-				type: "number",
-				min: REFRESH_INTERVAL_MIN,
-				max: REFRESH_INTERVAL_MAX,
-				step: 5,
-				value: seconds,
-				onChange: (e) => setRefreshInterval(e && e.target ? e.target.value : e),
-				className: "h-6 w-16 text-right text-xs",
-			}, "input"),
-			jsx("span", { style: UI.faint, children: t("seconds") }, "unit"),
-		],
+		children: `${REFRESH_INTERVAL_S} ${t("seconds")}`,
 	});
 }
 
@@ -2573,7 +2536,7 @@ function QuotaPane({ page = false } = {}) {
 	// cadence is shown next to it so "60s" is verifiable at a glance.
 	const nowTick = useNow(5_000);
 	const receivedAt = useRef(Date.now());
-	const pollSeconds = useValue(refreshIntervalAtom);
+	const pollSeconds = REFRESH_INTERVAL_S;
 	const liveSeconds = useValue(liveIntervalAtom);
 	useEffect(() => {
 		receivedAt.current = Date.now();
@@ -2620,7 +2583,7 @@ function QuotaPane({ page = false } = {}) {
 		body = jsx(MonitorBody, { mon, view: activeTab, page });
 	} else if (isLoading) {
 		body = jsx(Empty, { children: t("loading") });
-	} else if (isError) {
+	} else if (isError && !data) {
 		body = jsx(Empty, { children: t("error") });
 	} else if (
 		!data ||
@@ -3075,7 +3038,7 @@ function useMonitor() {
 	const intervalSec = useValue(liveIntervalAtom);
 	const owner = useValue(host.state.focusedSessionOwner);
 	const scope = normalizeQuotaScope(owner);
-	const intervalMs = Math.max(REFRESH_INTERVAL_MIN, Number(intervalSec) || LIVE_INTERVAL_DEFAULT) * 1000;
+	const intervalMs = Math.max(15, Number(intervalSec) || LIVE_INTERVAL_DEFAULT) * 1000;
 	const query = useQuery({
 		queryKey: monitorQueryKey(scope, "snapshot"),
 		queryFn: () => fetchMonitor(scope, ["quota", "monitor", "snapshot", "--json"]),
@@ -3103,8 +3066,7 @@ function useMonitor() {
 
 function useMonitorHistory(scope, active) {
 	const days = useValue(historyDaysAtom);
-	const intervalSec = useValue(refreshIntervalAtom);
-	const everyMs = Math.max(300, (Number(intervalSec) || REFRESH_INTERVAL_DEFAULT) * 3) * 1000;
+	const everyMs = 300_000;
 	const query = useQuery({
 		queryKey: monitorQueryKey(scope, `history:${days}`),
 		queryFn: () => fetchMonitor(scope, ["quota", "monitor", "history", "--json", "--days", String(days)]),
