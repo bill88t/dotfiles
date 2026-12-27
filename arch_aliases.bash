@@ -125,7 +125,7 @@ _upkg_promote_one() {
     local stage backup payload oldpkg oldsig
     local source_stamp current_stamp source_stat_format='%d:%i:%s:%y:%z'
 
-    for candidate in "$HOME/Repo" "/mnt/data/Repo" "/mnt/Array/Repo"; do
+    for candidate in "$HOME/Repo" "/mnt/data/Repo" "/mnt/Array/Repo" "/mnt/Beeg/Repo"; do
         if [[ -d "$candidate/repo" ]]; then
             repo_root="$candidate/repo"
             break
