@@ -22,7 +22,25 @@ echo "==> Deep cleaning yay cache..."
 yes | yay -Scc >/dev/null 1>/dev/null 2>/dev/null
 '
 
-alias yayc='yes | yay -Scc' # Cleanup locally stored packages
+alias yayc='
+echo "==> Removing orphaned packages..."
+orphans=$(pacman -Qdtq 2>/dev/null)
+if [[ -n "$orphans" ]]; then
+  sudo pacman -Rns $orphans
+else
+  echo "   No orphans found."
+fi
+
+if compgen -G "/var/cache/pacman/pkg/download-*" >/dev/null; then
+  if read -r -p "Remove /var/cache/pacman/pkg/download-*? [y/N] " reply && [[ $reply =~ ^[Yy]([Ee][Ss])?$ ]]; then
+    sudo rm -rf /var/cache/pacman/pkg/download-*
+  fi
+fi
+
+echo "==> Deep cleaning yay cache..."
+yes | yay -Scc
+'
+
 alias yayd='yay -Su --devel' # Devel packages upgrade
 alias yayexpl="yay -Qeq"
 
