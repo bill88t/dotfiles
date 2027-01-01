@@ -939,6 +939,10 @@ def install_niri(force=False) -> None:
             ["systemctl", "--user", "disable", "--now", "localsearch-3"],
             check=False,
         )
+        subprocess.run(
+            ["systemctl", "--user", "mask", "localsearch-3"],
+            check=False,
+        )
         print("OK")
 
     # Ensure target dir is a real directory (unlink symlink if present)
