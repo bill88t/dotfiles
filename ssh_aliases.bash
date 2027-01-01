@@ -301,6 +301,7 @@ __sshfs_attach() (
   fi
   gid=$(id -g) || return 1
   opts=(-o "reconnect,uid=$UID,gid=$gid,compression=yes,ServerAliveInterval=15,ServerAliveCountMax=3")
+  [[ $caller != sshfsattach ]] || opts+=(-o allow_other,default_permissions)
   [[ -z $port ]] || opts+=(-p "$port")
 
   if [[ -L $root ]] || ! mkdir -p -- "$root" || [[ -L $root || ! -O $root ]]; then
